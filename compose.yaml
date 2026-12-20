@@ -1,0 +1,82 @@
+name: dispatch
+
+x-code: &code
+  build: .
+  init: true
+  security_opt: [no-new-privileges:true]
+
+x-database: &database
+  DATABASE_URL: postgresql+psycopg://dispatch:dispatch-local@db:5432/dispatch
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: dispatch
+      POSTGRES_PASSWORD: dispatch-local
+      POSTGRES_DB: dispatch
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "dispatch", "-d", "dispatch"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 15
+  api:
+    <<: *code
+    depends_on:
+      db: {condition: service_healthy}
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      <<: *database
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-dispatch-demo-local}
+      EVENT_TOKEN: ${EVENT_TOKEN:-dispatch-demo-feed}
+      DISPATCH_AI_MODEL: ${DISPATCH_AI_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/api/health', timeout=4)"]
+      start_period: 25s
+      interval: 5s
+      timeout: 6s
+      retries: 12
+  worker:
+    <<: *code
+    depends_on:
+      api: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment:
+      <<: *database
+      REDIS_URL: redis://redis:6379/0
+      WORKER_METRICS_HOST: 0.0.0.0
+    command: ["celery", "-A", "backend.worker:app", "worker", "-P", "solo", "-c", "1", "-B", "-s", "/tmp/schedule", "-l", "INFO"]
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    volumes:
+      - ./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
+  grafana:
+    image: grafana/grafana:12.1.0
+    profiles: [monitoring]
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /proc/sys/kernel/random/uuid
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/dispatch/overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/grafana/dashboards:/etc/dispatch:ro
+
+volumes:
+  pgdata:
