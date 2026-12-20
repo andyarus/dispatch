@@ -1,0 +1,17 @@
+.env
+.venv/
+node_modules/
+dist/
+.openai/
+__pycache__/
+*.pyc
+*.sqlite*
+*.db
+*.log
+.coverage*
+.pytest_cache/
+*.webm
+*.mp4
+playwright-report/
+test-results/
+web/public/*.json
